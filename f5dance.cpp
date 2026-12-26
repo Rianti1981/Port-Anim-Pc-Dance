@@ -8,6 +8,8 @@ extern "C" {
     unsigned long fwrite(const void*, unsigned long, unsigned long, void*);
     int snprintf(char*, unsigned long, const char*, ...);
     void* calloc(unsigned long, unsigned long);
+    int mprotect(void*, unsigned long, int);
+    int getpagesize(void);
 }
 #define EXPORT extern "C" __attribute__((visibility("default")))
 static void* logOpen() { return fopen("/storage/emulated/0/Android/data/com.sampmobilerp.game/f5dance_log.txt", "a"); }
@@ -19,7 +21,7 @@ struct ModInfo {
     char szGUID[48]; char szName[48]; char szVersion[24]; char szAuthor[48];
     unsigned short major, minor, revision, build;
 };
-static ModInfo modinfo = { "net.custom.f5dance", "F5Dance", "1.1", "custom", 1, 1, 0, 0 };
+static ModInfo modinfo = { "net.custom.f5dance", "F5Dance", "1.2", "custom", 1, 2, 0, 0 };
 
 // Tombol F5 di panel bawaan client. Tahan = tulis "1" ke f5dance.flag (dibaca Dance.lua)
 #define F5_FLAG "/storage/emulated/0/Android/data/com.sampmobilerp.game/f5dance.flag"
@@ -50,6 +52,7 @@ static void hookPanelDraw(void* panel, void* renderer) {
 }
 
 static void hookPanelCtor(void* panel) {
+    LOG("F5: panel sedang dibuat");
     origPanelCtor(panel);
     f5Button = (unsigned char*)calloc(1, 0xC0);      // ukuran CButton
     if (!f5Button) return;
@@ -72,29 +75,35 @@ static void hookPanelCtor(void* panel) {
     LOG("tombol F5 ditambahkan ke panel");
 }
 
-template <typename H> static void setupF5(H hook, void* aml) {
+// Tidak pakai inline hook (di v1.1 bikin rekursi). Cukup ganti satu entri GOT:
+// alamat yang dipakai client untuk memanggil ButtonPanel::ButtonPanel()
+#define OFF_CTOR 0x3682b4      // offset ctor di libMultiSA.so
+#define OFF_SLOT 0x44f260      // offset entri GOT-nya
+static void setupF5() {
     writeFlag(false);
     void* samp = dlopen("libMultiSA.so", 2);
     if (!samp) { LOG("F5: libMultiSA tidak ketemu"); return; }
-    void* ctor = dlsym(samp, "_ZN11ButtonPanelC1Ev");
+    char* ctor = (char*)dlsym(samp, "_ZN11ButtonPanelC1Ev");
     cbuttonCtor = (void (*)(void*, const void*, float))dlsym(samp,
         "_ZN7CButtonC1ERKNSt6__ndk112basic_stringIcNS0_11char_traitsIcEENS0_9allocatorIcEEEEf");
     addChildAt = (void (*)(void*, int, void*))dlsym(samp, "_ZN6Widget8addChildEiPS_");
     uiFontSize = (float*)dlsym(samp, "_ZN10UISettings10m_fontSizeE");
     panelOpen = (unsigned char*)dlsym(samp, "OpenButton");
     if (!ctor || !cbuttonCtor || !addChildAt || !uiFontSize || !panelOpen) { LOG("F5: simbol tidak ketemu"); return; }
-    LOG("F5: hook panel=%d", hook(aml, ctor, (void*)hookPanelCtor, (void**)&origPanelCtor));
+    void** slot = (void**)(ctor - OFF_CTOR + OFF_SLOT);
+    // versi client beda = jangan sentuh apa pun
+    if (*slot != (void*)ctor) { LOG("F5: versi libMultiSA tidak cocok, tombol tidak dipasang"); return; }
+    unsigned long ps = getpagesize();
+    void* page = (void*)((unsigned long)slot & ~(ps - 1));
+    if (mprotect(page, ps, 3)) { LOG("F5: mprotect gagal"); return; }
+    origPanelCtor = (CtorFn)ctor;
+    *slot = (void*)hookPanelCtor;
+    LOG("F5: terpasang, menunggu panel dibuat");
 }
 
 EXPORT ModInfo* __GetModInfo() { return &modinfo; }
 
 EXPORT void OnModLoad() {
-    LOG("F5Dance 1.1 OnModLoad");
-    void* loader = dlopen("libAML.so", 2);
-    auto getInterface = loader ? (void* (*)(const char*))dlsym(loader, "GetInterface") : nullptr;
-    void* aml = getInterface ? getInterface("AMLInterface") : nullptr;
-    if (!aml) { LOG("AML tidak ketemu"); return; }
-    // IAML vtable index 6 = Hook(addr, pengganti, &asli)
-    typedef bool (*HookFn)(void*, void*, void*, void**);
-    setupF5((HookFn)(*(void***)aml)[6], aml);
+    LOG("F5Dance 1.2 OnModLoad");
+    setupF5();
 }
