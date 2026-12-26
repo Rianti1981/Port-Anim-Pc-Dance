@@ -1,0 +1,17 @@
+name: build
+on: [push, workflow_dispatch]
+jobs:
+  so:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build dengan NDK resmi
+        run: |
+          "$ANDROID_NDK_ROOT"/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang++ \
+            -shared -fPIC -O2 -fno-builtin -fno-exceptions -fno-rtti -fno-threadsafe-statics \
+            -fvisibility=hidden -nostdlib++ -Wl,-soname,libF5Dance.so -Wl,-z,max-page-size=16384 \
+            -Wl,--no-undefined f5dance.cpp -ldl -llog -o libF5Dance.so
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libF5Dance
+          path: libF5Dance.so
